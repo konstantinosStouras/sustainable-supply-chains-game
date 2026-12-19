@@ -139,3 +139,36 @@ test('cloud command commits live λ for all teams, survives restart, and replays
   const actual = await restarted.view(teacher, id);
   assert.deepEqual(publicView(replayed, teacher), actual.state);
 });
+
+test('ten identical competitors share rounding over time without altering market draws or exposing competitors', () => {
+  const s = session(10), original = structuredClone(s);
+  delete original.demandRounding;
+  for (let h=1; h<=120; h++) {
+    tick(s); tick(original);
+    assert.equal(unitsAt(s,h), unitsAt(original,h));
+    const totals = s.companies.map(c => c.demandUnits);
+    assert.ok(Math.max(...totals) - Math.min(...totals) <= 1);
+  }
+  assert.equal(s.rng, original.rng);
+  assert.ok(original.companies[0].demandUnits > original.companies[8].demandUnits + 10);
+  assert.equal('demandRounding' in publicView(s, teacher), false);
+  assert.equal('demandRounding' in publicView(s, {role:'student',companyId:'company-1'}), false);
+});
+
+test('carbon preference rewards a cleaner product regardless of firm order, with equal demand when disabled', () => {
+  for (const greenIndex of [0,1]) {
+    const s = session(2);
+    s.catalog.markets[0].greenWeight = 65;
+    for (const [i,c] of s.companies.entries()) {
+      c.shifts = [false,false,false];
+      c.inventory.panel.carbon = c.inventory.panel.qty * (i === greenIndex ? 20 : 80);
+    }
+    const off = structuredClone(s);
+    off.effects.carbonDemand = false;
+    for (let h=0;h<48;h++) {tick(s);tick(off);}
+    const volumes = s.companies.map(c=>c.demandUnits);
+    assert.ok(volumes[greenIndex] > volumes[1-greenIndex]);
+    assert.ok(Math.abs(off.companies[0].demandUnits-off.companies[1].demandUnits)<=1);
+    assert.equal(volumes[0]+volumes[1],off.companies[0].demandUnits+off.companies[1].demandUnits);
+  }
+});

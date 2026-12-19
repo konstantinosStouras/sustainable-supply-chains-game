@@ -50,7 +50,7 @@ function previousPublicView(s, actor, previewId) {
   view.events = view.events.filter(e => isTeacher || e.companyId === companyId);
   view.messages = view.messages.filter(m => canMessage(s, actor, m.channel));
   view.audit = view.audit.filter(a => isTeacher || a.companyId === companyId).map(a => ({ ...a, command: a.command.type === 'message' ? { type: 'message' } : a.command }));
-  delete view.rng; delete view.sequence;
+  delete view.rng; delete view.sequence; delete view.demandRounding;
   return view;
 }
 
