@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
-import { products, applyCommand, createSession, itemName, productionRecipe } from '../src/engine.mjs';
+import { products, catalog, applyCommand, createSession, itemName, productionRecipe } from '../src/engine.mjs';
 
 // Unit harness for the original UI functions. It does not open a browser or
 // access a real service. The coordinator separately verifies rendered behavior.
@@ -24,7 +24,7 @@ function harness(hostname = 'localhost') {
     document, localStorage: storage(), sessionStorage: storage(), crypto: { randomUUID },
     setTimeout: () => 1, clearTimeout: () => {}, URL, AbortSignal,
     FormData: class extends Map { constructor(form) { super(form.values); } },
-    operationalReports, buildOperationalReport, businessUpdates, createMessageSounds, products, applyCommand, createSession, itemName, productionRecipe, INVESTMENTS: {}, FEATURES: [], firebaseConfig: {}, classroomBackend: 'https://classroom.example', location: { hostname, href: 'https://' + hostname + '/' }, renderCount: 0,
+    operationalReports, buildOperationalReport, businessUpdates, createMessageSounds, products, catalog, applyCommand, createSession, itemName, productionRecipe, INVESTMENTS: {}, FEATURES: [], firebaseConfig: {}, classroomBackend: 'https://classroom.example', location: { hostname, href: 'https://' + hostname + '/' }, renderCount: 0,
     activeTestForm: null
   });
   context.history = { replaceState: (_, __, href) => { context.location.href = href; } };
@@ -712,4 +712,27 @@ test('docking full reports persists the new order, widths and existing height', 
   h.run("dockPanel(panes[1],panes[0],'below')");
   assert.equal(h.run("[...openPanels].join()"),'finance,energy');
   assert.equal(h.run("panelLayouts.get('energy').rowStart"),true);
+});
+
+test('each product uses its own opening quotes, finished footprint, help and feasible replenishment lots', () => {
+  const h = harness();
+  for (const [productId, kg] of [['ebike',124.08],['shoes',11.64],['earbuds',72]]) {
+    const s = createSession({productId}), c = s.companies[0];
+    h.run('state=' + JSON.stringify(s));
+    const fields = h.run('pricingInventoryFields(state.productId)');
+    assert.ok(Math.abs(c.inventory.panel.carbon / c.inventory.panel.qty - kg) < 1e-8);
+    for (const {marketId,price} of c.offers) assert.ok(fields.split('name="price-' + marketId + '"')[1].split('>')[0].includes('placeholder="' + price/100 + '"'));
+    for (const [key, stock] of Object.entries(c.inventory)) {
+      assert.ok(fields.includes(itemName(s,key)));
+      assert.ok(fields.split('name="cost-' + key + '"')[1].split('>')[0].includes('placeholder="' + stock.value/stock.qty/100 + '"'));
+      if (key === 'panel') continue;
+      const defaults = h.run("reorderDefaults('" + key + "')");
+      assert.ok(defaults.point <= stock.capacity && defaults.qty <= stock.capacity);
+      for (const supplier of s.catalog.suppliers.filter(x => x.item === key)) {
+        assert.equal(defaults.qty % supplier.lot, 0);
+        assert.ok(defaults.qty >= supplier.min && defaults.qty <= supplier.stock);
+      }
+    }
+    assert.ok(h.run('helpPage()').includes('per ' + itemName(s,'panel') + '.'));
+  }
 });
