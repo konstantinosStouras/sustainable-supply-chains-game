@@ -121,3 +121,33 @@ test('a held classroom writer does not block an independent classroom', async ()
   } finally { f.db.holdFirst.resolve(); }
   await first; assert.equal(f.store.commandWrites.size, 0);
 });
+
+test('paused disruption round accepts ten independent installations and protects stale team and shared decisions', async () => {
+  const store = new FirestoreStore(new MemoryFirestore());
+  const teacher = { id: 'owner', role: 'instructor', name: 'Owner' };
+  const id = 'disruption-test';
+  const players = Array.from({length: 10}, (_, i) => ({ id: 'player-' + i, role: 'student', name: 'Firm ' + i }));
+  await store.create(teacher, { id, companyNames: players.map(p => p.name),
+    courseSettings: { phases: [{id: 'supply', mode: 'class'}] } });
+  const invites = (await store.roster(teacher, id)).invites;
+  for (const [i, p] of players.entries()) await store.join(p, invites[i].code);
+  const review = async p => {
+    const { state } = await store.view(p, id);
+    return { key: 'installation-' + p.id, revision: state.revision, teamVersion: state.course.teamVersion,
+      command: {type: 'invest', kind: 'delivery'} };
+  };
+  const orders = await Promise.all(players.map(review));
+  const send = i => store.command(players[i], id, orders[i]);
+  await send(0);
+  const stale = error => error.status === 409 && /session changed/i.test(error.message);
+  await assert.rejects(store.command(players[1], id, {...orders[1], key: 'shared-purchase-001',
+    command: {type: 'purchase', supplierId: 'cell-circular', qty: 240}}), stale);
+  await Promise.all(players.slice(1).map((_, i) => send(i+1)));
+  await send(0);
+  for (const p of players) assert.equal((await store.view(p, id)).state.company.investments.length, 1);
+  await assert.rejects(store.command(players[0], id, {...orders[0], key: 'same-team-stale-001'}), stale);
+  const before = await review(players[1]);
+  await store.command(teacher, id, { key: 'change-speed-001', revision: before.revision,
+    command: {type: 'configure', secondsPerHour: 10} });
+  await assert.rejects(store.command(players[1], id, {...before, key: 'stale-settings-001'}), stale);
+});
