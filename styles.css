@@ -440,7 +440,12 @@ td { line-height: 1.5; }
   .workspace-tools > :hover .workspace-tool-label { display: block; }
 }
 @media (min-width: 701px) and (max-height: 570px) {
-  .workspace-nav { position: static; height: auto; }
+  .workspace-nav { height: 100dvh; padding-block: 4px; }
+  .workspace-tools > :is(button, a) { min-height: clamp(44px, calc((100dvh - 40px) / 7), 56px); padding-block: 4px; }
+}
+@media (min-width: 701px) and (max-height: 355px) {
+  .workspace-nav { overflow-y: auto; }
+  .workspace-tools > :is(button, a) .workspace-tool-label { display: none; }
 }
 
 /* Shared data-point interaction for every simulation chart. */
