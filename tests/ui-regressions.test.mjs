@@ -687,3 +687,29 @@ test('legacy market editor labels conversion and preserves the expected daily ra
   assert.match(h.run('marketModal.body'), /Saving this form switches it/);
   assert.match(h.run('marketModal.body'), /name="lambda"[^>]*value="20"/);
 });
+
+test('panel title drops select all four edges and stack on narrow screens', () => {
+  const h = harness();
+  h.run('const bounds = {left:0, top:0, width:800, height:400, bottom:400}');
+  for (const [x,y,edge] of [[5,150,'left'],[780,150,'right'],[40,8,'above'],[400,350,'below']]) {
+    assert.equal(h.run('panelDropEdge(bounds,' + x + ',' + y + ',800)'), edge);
+  }
+  assert.equal(h.run('panelDropEdge(bounds,5,150,500)'), 'above');
+});
+
+test('docking full reports persists the new order, widths and existing height', () => {
+  const h = harness();
+  h.run(`user={id:'student',role:'student'};openPanels.clear();
+    const panes=['finance','energy'].map(paneId=>({dataset:{paneId},style:{}}));
+    panes.forEach(p=>openPanels.add(p.dataset.paneId));
+    root.querySelector=()=>null;
+    panelLayouts.set('energy',{height:420,full:true});
+    dockPanel(panes[1],panes[0],'left');
+    restoreWorkspaceView();`);
+  assert.equal(h.run("[...openPanels].join()"),'energy,finance');
+  assert.match(h.run("paneLayoutStyle('energy')"),/50%.*height:420px/);
+  assert.match(h.run("paneLayoutStyle('finance')"),/50%/);
+  h.run("dockPanel(panes[1],panes[0],'below')");
+  assert.equal(h.run("[...openPanels].join()"),'finance,energy');
+  assert.equal(h.run("panelLayouts.get('energy').rowStart"),true);
+});

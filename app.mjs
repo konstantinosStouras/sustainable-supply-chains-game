@@ -326,6 +326,8 @@ function restoreWorkspaceView() {
       if (Number.isFinite(layout.width) && layout.width >= 1 && layout.width <= 10000) size.width = layout.width;
       if (Number.isFinite(layout.height) && layout.height >= 180 && layout.height <= 1600) size.height = layout.height;
       if (layout.full === true) size.full = true;
+      if (layout.half === true) size.half = true;
+      if (layout.rowStart === true) size.rowStart = true;
       panelLayouts.set(id, size);
     }
     if (Array.isArray(saved.inventoryCategories)) {
@@ -885,7 +887,7 @@ function studentWorkspace(visible) {
   if (!panels.length) return '<p class="empty">Choose a tool from the left menu to open its panel here.</p>';
   return '<div class="student-panels" data-view-key="student-panels">' + panels.map(id => {
     const [label, , renderPanel] = studentPanels[id];
-    return '<section class="student-pane" data-pane-id="' + id + '" data-view-key="pane-' + id + '" aria-labelledby="pane-' + id + '"><div class="pane-title" draggable="true" title="Drag to reorder this panel"><h2 id="pane-' + id + '" tabindex="-1">' + label + '</h2><div class="pane-controls">' +
+    return '<section class="student-pane" data-pane-id="' + id + '" data-view-key="pane-' + id + '" aria-labelledby="pane-' + id + '"><div class="pane-title" title="Drag onto the left or right side to compare, or the top or bottom to stack"><h2 id="pane-' + id + '" tabindex="-1">' + label + '</h2><div class="pane-controls">' +
       '<button type="button" data-action="pane-earlier" data-id="' + id + '" aria-label="Move ' + label + ' earlier" title="Move earlier">←</button>' +
       '<button type="button" data-action="pane-later" data-id="' + id + '" aria-label="Move ' + label + ' later" title="Move later">→</button>' +
       '<button type="button" data-action="pane-wide" data-id="' + id + '" aria-label="Expand ' + label + ' to full width" title="Full width">↔</button>' +
@@ -899,6 +901,7 @@ function studentWorkspace(visible) {
 }
 function paneLayoutStyle(id) {
   const layout = panelLayouts.get(id) || {};
+  if (layout.half && !layout.full) return '--pane-width:max(280px, calc(50% - 8px));' + (layout.height ? 'height:' + layout.height + 'px;' : '');
   const full = layout.full || (!layout.width && ['production', 'finance', 'energy', 'messages'].includes(id)) || (!layout.width && id.startsWith('report-'));
   return '--pane-width:' + (full ? '100%' : (layout.width || 560) + 'px') + ';' + (layout.height ? 'height:' + layout.height + 'px;' : '');
 }
@@ -912,7 +915,7 @@ function constrainPaneSize(width, height, available) {
 }
 function updatePaneSize(pane, width, height, dimensions) {
   const id = pane.dataset.paneId, size = constrainPaneSize(width, height, pane.parentElement.clientWidth), saved = panelLayouts.get(id) || {};
-  if (dimensions !== 'height') { saved.width = size.width; saved.full = false; pane.style.setProperty('--pane-width', size.width + 'px'); }
+  if (dimensions !== 'height') { saved.width = size.width; saved.full = false; saved.half = false; pane.style.setProperty('--pane-width', size.width + 'px'); }
   if (dimensions !== 'width') { saved.height = size.height; pane.style.height = size.height + 'px'; }
   panelLayouts.set(id, saved);
 }
@@ -924,6 +927,7 @@ function reorderWorkspacePanel(id, target, after = false) {
   const container = root.querySelector('.student-panels');
   // Move existing nodes, preserving in-progress form values and focus.
   order.forEach(id => { const pane = root.querySelector('[data-pane-id="' + id + '"]'); if (pane) container.append(pane); });
+  refreshPanelRows(container);
   rememberWorkspaceView();
 }
 document.addEventListener('pointerdown', event => {
@@ -950,17 +954,101 @@ document.addEventListener('keydown', event => {
   updatePaneSize(pane, bounds.width + (event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0), bounds.height + (event.key === 'ArrowDown' ? step : event.key === 'ArrowUp' ? -step : 0), handle.dataset.paneResize);
   rememberWorkspaceView();
 });
-document.addEventListener('dragstart', event => {
-  const title = event.target.closest?.('.pane-title'); if (!title) return;
-  draggingPanel = title.closest('.student-pane').dataset.paneId;
-  event.dataTransfer.setData('text/plain', draggingPanel); event.dataTransfer.effectAllowed = 'move';
+function panelDropEdge(rect, x, y, available) {
+  const band = Math.min(60, rect.height / 4);
+  if (y <= rect.top + band) return 'above';
+  if (y >= rect.bottom - band) return 'below';
+  const fraction = (x - rect.left) / rect.width;
+  if (available >= 576 && (fraction < .33 || fraction > .67)) return fraction < .5 ? 'left' : 'right';
+  return y < rect.top + rect.height / 2 ? 'above' : 'below';
+}
+function dockPanel(source, target, edge) {
+  const side = edge === 'left' || edge === 'right';
+  const after = edge === 'right' || edge === 'below';
+  for (const pane of [source, target]) {
+    const id = pane.dataset.paneId, layout = panelLayouts.get(id) || {};
+    layout.rowStart = !side || pane === (after ? target : source);
+    if (side) { layout.half = true; layout.full = false; delete layout.width; }
+    panelLayouts.set(id, layout);
+    applyPaneLayout(pane);
+  }
+  reorderWorkspacePanel(source.dataset.paneId, target.dataset.paneId, after);
+}
+function refreshPanelRows(container) {
+  if (!container) return;
+  for (const separator of container.querySelectorAll('.pane-row-break')) separator.remove();
+  for (const pane of container.querySelectorAll('.student-pane')) {
+    if (pane.previousElementSibling && panelLayouts.get(pane.dataset.paneId)?.rowStart) {
+      const separator = document.createElement('div');
+      separator.className = 'pane-row-break';
+      pane.before(separator);
+    }
+  }
+}
+function previewPanelDrop(drag) {
+  if (drag.target) delete drag.target.dataset.drop;
+  drag.target = null;
+  let distance = Infinity;
+  for (const pane of drag.pane.parentElement.querySelectorAll('.student-pane')) {
+    if (pane === drag.pane) continue;
+    const rect = pane.getBoundingClientRect();
+    const gap = Math.hypot(Math.max(0, rect.left - drag.x, drag.x - rect.right),
+      Math.max(0, rect.top - drag.y, drag.y - rect.bottom));
+    if (gap >= distance) continue;
+    distance = gap;
+    drag.target = pane;
+    drag.edge = panelDropEdge(rect, drag.x, drag.y, pane.parentElement.clientWidth);
+  }
+  if (drag.target) drag.target.dataset.drop = drag.edge;
+}
+function scrollPanelDrag() {
+  const drag = draggingPanel;
+  if (!drag?.moving || !drag.pane.isConnected) return;
+  const delta = drag.y < 48 ? -14 : drag.y > window.innerHeight - 48 ? 14 : 0;
+  if (delta) {
+    window.scrollBy(0, delta);
+    previewPanelDrop(drag);
+  }
+  drag.frame = requestAnimationFrame(scrollPanelDrag);
+}
+function finishPanelDrag(commit) {
+  const drag = draggingPanel;
+  if (!drag) return;
+  draggingPanel = null;
+  if (drag.frame) cancelAnimationFrame(drag.frame);
+  drag.pane.classList.remove('pane-dragging');
+  if (drag.target) delete drag.target.dataset.drop;
+  if (commit && drag.moving && drag.pane.isConnected && drag.target?.isConnected) {
+    dockPanel(drag.pane, drag.target, drag.edge);
+  }
+}
+document.addEventListener('pointerdown', event => {
+  const title = event.target.closest?.('.pane-title');
+  if (!title || event.button !== 0 || !event.isPrimary || activePaneResize || draggingPanel || event.target.closest('.pane-controls')) return;
+  const pane = title.closest('.student-pane');
+  if (!pane || pane.parentElement.querySelectorAll('.student-pane').length < 2) return;
+  draggingPanel = { pane, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  title.setPointerCapture(event.pointerId);
+  event.preventDefault();
 });
-document.addEventListener('dragover', event => { if (draggingPanel && event.target.closest?.('.student-pane')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } });
-document.addEventListener('drop', event => {
-  const pane = event.target.closest?.('.student-pane'); if (!draggingPanel || !pane) return;
-  event.preventDefault(); reorderWorkspacePanel(draggingPanel, pane.dataset.paneId); draggingPanel = null;
+document.addEventListener('pointermove', event => {
+  const drag = draggingPanel;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (!drag.moving && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+  drag.x = event.clientX; drag.y = event.clientY;
+  if (!drag.moving) {
+    drag.moving = true;
+    drag.pane.classList.add('pane-dragging');
+    drag.frame = requestAnimationFrame(scrollPanelDrag);
+  }
+  previewPanelDrop(drag);
 });
-document.addEventListener('dragend', () => { draggingPanel = null; });
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) document.addEventListener(type, event => {
+  if (draggingPanel?.pointerId === event.pointerId) finishPanelDrag(type === 'pointerup');
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') finishPanelDrag(false);
+});
 // Preserve only ephemeral reading position, never simulation/authentication data
 // or form values. Identity comes from explicit keys, not changing row indexes.
 let renderedInteractionScope = null, renderedInteractionRoot = null;
@@ -1030,9 +1118,10 @@ function render() {
   if (!visible(page)) page = 'overview';
   const scope = interactionScope(), interaction = captureInteraction(scope);
   const titles = { workspace: 'Decision workspace', overview: c ? `Let's make progress, ${c.name.split(' ')[0]}.` : 'A classroom in motion.', orders: 'From offer to arrival.', supply: 'Keep your business moving.', production: 'Make capacity count.', finance: 'Follow the money.', energy: 'Build a better footprint.', reports: 'See the whole picture.', messages: 'Better decisions, together.', help: 'Your guide to running the business.', admin: 'Set the pace of learning.' };
-  const subtitles = { workspace: 'Open the panels you need and compare them side by side.', overview: 'Your business, at a glance. Every decision has a next step.', orders: 'Accepted terms stay with each order, from first dispatch to final payment.', supply: 'Balance availability, working capital, and the footprint of every component.', production: 'Coordinate materials, people, machines, and the hours they work.', finance: 'Cash is available money. Profit is revenue earned less costs incurred.', energy: 'Invest now. Track activation and the results over time.', reports: 'Comparable daily results, with every reporting boundary clearly marked.', messages: 'A shared space for announcements, questions, and team decisions.', help: 'Know what to check, which decisions to make, and what happens next.', admin: 'Control the shared clock, classroom access, and teaching parameters.' };
+  const subtitles = { workspace: 'Drag a panel title onto the side of another panel to compare, or its top or bottom to stack.', overview: 'Your business, at a glance. Every decision has a next step.', orders: 'Accepted terms stay with each order, from first dispatch to final payment.', supply: 'Balance availability, working capital, and the footprint of every component.', production: 'Coordinate materials, people, machines, and the hours they work.', finance: 'Cash is available money. Profit is revenue earned less costs incurred.', energy: 'Invest now. Track activation and the results over time.', reports: 'Comparable daily results, with every reporting boundary clearly marked.', messages: 'A shared space for announcements, questions, and team decisions.', help: 'Know what to check, which decisions to make, and what happens next.', admin: 'Control the shared clock, classroom access, and teaching parameters.' };
   root.innerHTML = `<div class="layout">${!admin || preview ? workspaceNavigation(admin, visible) : ''}<div class="workspace"><header class="topbar"><div class="breadcrumb">Workspace &nbsp; / &nbsp; <strong>${pages[page] || "Decision workspace"}</strong></div><div class="top-actions">${user?.role === 'instructor' ? button('sessions', 'All sessions', '', 'small') : ''}${accountControls(actor)}</div></header>${testRoom ? `<div class="mode-banner"><span><strong>Saved test session</strong> · ${esc(actor.name)} · Saved in this browser profile. Close tabs and return later; delete only when finished.</span>${admin ? button('test-students', 'Open test student tabs') + button('test-end', 'Delete test session') : ''}${button('test-leave', 'Leave test')}</div>` : solo ? `<div class="mode-banner"><span><strong>Solo sandbox</strong> · ${solo.isTest ? 'Private test round · changes are discarded when you leave.' : 'Saved in this browser. Switch roles to rehearse; no other people are connected.'}</span>${button('switch-solo', admin ? 'Play a company' : 'Instructor view')}</div>` : health?.demo ? '<div class="mode-banner"><span><strong>Local classroom demo</strong> · Synthetic accounts share durable server state. Demo sign-in is enabled on this computer.</span></div>' : ''}<main id="content" class="content">${connectionNotice()}${coursePanel(admin)}<div class="page-heading"><div><div class="eyebrow">${esc(state.name)}${c ? ` &nbsp; / &nbsp; ${esc(c.name)}` : ''}</div><h1 tabindex="-1">${esc(titles[page])}</h1><p>${subtitles[page]}</p></div>${page === 'admin' ? '' : `<div class="timebox">${shiftIndicator()}<span class="badge ${state.status === 'running' ? '' : 'amber'}">● ${esc(state.status)}</span><strong>${simDate(state.hour)} · simulation</strong><small>Day ${Math.floor(state.hour / 24) + 1} · ends ${simDate(state.endHour)}</small></div>`}</div>${state.status === 'completed' ? `<div class="advice warning"><strong>Session complete. ${state.events.filter(e => e.status === 'pending').length} scheduled events remain.</strong>${admin ? (state.course ? 'Phase durations are fixed. Pending events are preserved beyond the cutoff.' : 'Pending deliveries, payments, and investments are preserved. The instructor can extend the end date to settle them.') : 'Final reports and CSV downloads remain available. New decisions are disabled.'}</div>` : ''}${admin ? `<div class="toolbar instructor-toolbar control-toolbar" aria-label="Instructor controls">${select('preview', 'Company preview · read-only', [['', 'All companies'], ...state.companies.map(x => [x.id, x.name])], preview || '')}<nav class="instructor-links" aria-label="Instructor pages">${button('nav', 'Session control', 'admin', 'small')}${button('nav', 'Class overview', 'overview', 'small')}${button('nav', 'Reports', 'reports', 'small')}${button('nav', 'Messages', 'messages', 'small')}</nav></div>` : ''}${!admin && !solo && !testRoom ? `<div class="toolbar" aria-label="Classroom access">${button('join', 'Join another class', '', 'small')}${button('sessions', 'Switch session', '', 'small')}</div>` : ''}${page === "workspace" ? studentWorkspace(visible) : pageBody()}<div class="footer-note">${button('nav', 'Help & guide', 'help', 'small')}<p>All amounts are simulated EUR · Emissions in kg CO₂e · Simulation dates use UTC · Live state at ${simDate(state.hour)} · Model v${state.schema}</p></div></main></div></div>`;
   for (const pane of root.querySelectorAll?.('.student-pane') || []) applyPaneLayout(pane);
+  refreshPanelRows(root.querySelector?.('.student-panels'));
   rememberWorkspaceView();
   const pending = !solo && !testRoom && sessionStorage.getItem(`studio-pending:${backend}:${actor.id}:${sessionId}`);
   if (pending && !busy) root.querySelector('#content').insertAdjacentHTML('afterbegin', `<div id="pending-decision" class="advice warning"><strong>A decision is awaiting confirmation.</strong>The response was interrupted. Retry with the same request key to confirm the outcome safely. ${button('retry-decision', 'Retry pending decision', '', 'small')}</div>`);
@@ -1797,7 +1886,7 @@ async function action(name, id) {
     if (!Object.hasOwn(studentPanels, id)) return;
     if (name === 'pane-wide') panelLayouts.set(id, { ...panelLayouts.get(id), full: true }); else panelLayouts.delete(id);
     const pane = root.querySelector('[data-pane-id="' + id + '"]');
-    if (pane) applyPaneLayout(pane);
+    if (pane) { applyPaneLayout(pane); refreshPanelRows(pane.parentElement); }
     rememberWorkspaceView(); return;
   }
   if (name === 'pane-earlier' || name === 'pane-later') {
