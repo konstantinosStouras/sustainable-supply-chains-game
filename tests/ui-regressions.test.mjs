@@ -736,3 +736,32 @@ test('each product uses its own opening quotes, finished footprint, help and fea
     assert.ok(h.run('helpPage()').includes('per ' + itemName(s,'panel') + '.'));
   }
 });
+
+test('all active products isolate catalogs, instructor and student views, and operational export rows', async () => {
+  const { advance, publicView } = await import('../src/engine.mjs');
+  const stale = /solar (?:panel|module|cell)|photovoltaic|PV cell|photo cell|junction box|recycled frame/i;
+  assert.doesNotMatch(readFileSync(new URL('../notes/model.md', import.meta.url), 'utf8'), stale);
+  const h = harness();
+  Object.assign(h.context, await import('../src/supply-performance.mjs'));
+  const worlds = Object.keys(products).map(productId => createSession({productId}));
+  for (const s of worlds) {
+    const others = worlds.filter(x => x !== s);
+    const before = JSON.stringify(others);
+    advance(s, 48);
+    const student = publicView(s, {role:'student',id:'test-user',companyId:s.companies[0].id});
+    h.context.current = student;
+    h.context.teacher = publicView(s, {role:'instructor',id:'test-user'});
+    const admin = h.run("actor.role='instructor'; state=teacher; pricingInventoryFields(state.productId)+adminPage()");
+    const workspace = h.run("actor.role='student'; actor.companyId=current.companies[0].id; state=current; page='workspace'; studentWorkspace(()=>true)+helpPage()+suppliersPanel()+inventoryPanel()+productionPage()+reportsPage()");
+    const reports = Object.keys(operationalReports).map(id => buildOperationalReport(student,id));
+    const rendered = [admin,workspace,JSON.stringify(reports),JSON.stringify(student),JSON.stringify(h.context.teacher)].join(' ');
+    assert.equal(rendered.match(stale)?.[0], undefined);
+    for (const other of others) {
+      const p = products[other.productId];
+      for (const term of [p.name,p.unit,...p.components.map(c=>c.name)]) {
+        assert.equal(rendered.includes(term),false,s.productId+' leaked '+term);
+      }
+    }
+    assert.equal(JSON.stringify(others),before);
+  }
+});
