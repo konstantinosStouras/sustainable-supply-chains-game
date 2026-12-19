@@ -103,3 +103,13 @@ test('unknown bands and students cannot change the clock through the speed actio
   await h.run("action('clock-speed', 'slow')");
   assert.equal(h.run('JSON.stringify(state)'), before);
 });
+
+test('completed shared phases display their full duration without overstating an early stop', () => {
+  const h = setup();
+  h.run(`globalThis.phaseNames = {supply: 'Supply chain disruptions'};
+    state.course = {index:0, plan:[{id:'supply', mode:'class', hours:120}], results:[], elapsed:55};
+    state.status = 'completed';`);
+  assert.match(h.run('coursePanel(true)'), /55 \/ 120 hours/);
+  h.run("state.course.elapsed=0; state.course.results=[{phase:'supply',name:'Firm A',hour:120,profit:0,emissions:0,received:0,partial:false}]");
+  for (const admin of [true,false]) assert.match(h.run('coursePanel('+admin+')'), /120 \/ 120 hours/);
+});
