@@ -790,3 +790,39 @@ test('dispatch starts with six earliest due and keeps full order history accessi
   assert.match(h.run('showOrderHistory=true;ordersPanel(true)'),/job-0/);
   assert.equal(h.run('state.company.orders[0].id'),'job-0');
 });
+
+async function studentDecisions() {
+  const h = harness();
+  Object.assign(h.context, await import('../src/supply-performance.mjs'));
+  const { publicView } = await import('../src/engine.mjs');
+  const player = { role: 'student', id: 'test-user', companyId: 'company-1' };
+  h.context.current = publicView(createSession({ productId: 'earbuds' }), player);
+  h.context.player = player;
+  h.run('actor = player; state = current; page = "workspace"');
+  return h;
+}
+
+test('component and shift comparisons use the selected inputs without changing company state', async () => {
+  const h = await studentDecisions();
+  const before = JSON.stringify(h.context.current.company);
+  const choices = h.run("purchaseItem = 'frame'; supplierChoices()");
+  assert.match(choices, /Earbud battery/);
+  assert.equal(choices.match(/data-action="purchase"/g)?.length, 2);
+  assert.match(h.run("tariffShift = 1; energyPage('comparison')"), /€0\.48/);
+  assert.match(h.run("tariffShift = 0; energyPage('comparison')"), /€0\.57/);
+  assert.equal(JSON.stringify(h.context.current.company), before);
+});
+
+test('cash brief excludes blocked payments and dates outside the next day', async () => {
+  const h = await studentDecisions();
+  h.run('state.company.forecast = [{hour:state.hour+24,amount:12300},{hour:state.hour+25,amount:100},{hour:state.hour+1,amount:-500,blocked:true}]');
+  assert.match(h.run('financePage()'), /€123 scheduled in, €0 scheduled out/);
+});
+
+test('unsaved shifts survive repaint and expire when the active schedule changes', async () => {
+  const h = await studentDecisions();
+  h.run('state.company.shifts = [true,false,false]; state.features.production.allowed = true; shiftDraft = {key:scheduleKey(company()),shifts:[true,true,false]}');
+  assert.match(h.run('productionPage()'), /Unsaved · 16 scheduled hours/);
+  assert.doesNotMatch(h.run('state.company.shifts[2] = true; productionPage()'), /Unsaved/);
+  assert.equal(h.run('shiftDraft'), undefined);
+});
