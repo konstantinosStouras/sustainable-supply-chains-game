@@ -324,14 +324,18 @@ export class FirestoreStore {
         // Lifecycle changes still require the exact reviewed metadata revision.
         const pauseAfterCatchup = (plainPause && (state.status !== 'running' || clock.nextTickAt > clockNow))
           || (actor.role === 'instructor' && ['closeSession', 'deleteSession'].includes(command?.type) && revision === metadata.revision && state.status === 'running' && clock.nextTickAt > clockNow);
-        if (clock.records.length && !pauseAfterCatchup) {
+        const currentPurchase = command?.type === 'purchase' && state.status === 'running' &&
+          revision <= metadata.revision && clock.nextTickAt > clockNow &&
+          sameTeamDecision(actor, request, teamVersions(state));
+        if (clock.records.length && !pauseAfterCatchup && !currentPurchase) {
           this.writeState(tx, ref, state, metadata, clock.nextTickAt);
           for (const record of clock.records) this.log(tx, ref, record.actor, record.command, record.realAt, record.revision);
           // Commit elapsed time before reporting a stale decision; throwing here
           // would roll back the ticks and allow a pause to discard elapsed time.
           return { clockAdvanced: true, retryPause: plainPause, advancedHours: state.hour - previousHour, remainingHours: state.endHour - state.hour };
         }
-        if (revision !== state.revision && !pauseAfterCatchup && !sameTeamDecision(actor,request,teamVersions(state))) fail('The session changed. Refreshed state is available; review and submit again.', 409);
+        if (!pauseAfterCatchup && (revision > metadata.revision ||
+            (revision !== state.revision && !sameTeamDecision(actor,request,teamVersions(state))))) fail('The session changed. Refreshed state is available; review and submit again.', 409);
         if (plainPause && ['paused', 'completed'].includes(state.status)) {
           // Completion may occur during catch-up. A stop must never reopen it,
           // and an already stopped clock needs no extra simulation revision.
@@ -347,7 +351,7 @@ export class FirestoreStore {
         const previousSpeed = state.secondsPerHour;
         const message = applyCommand(state, actor, command, realAt); assertInvariants(state);
         const speedChanged = state.secondsPerHour !== previousSpeed;
-        const nextTickAt = state.status !== 'running' ? null : command.type === 'clock' || speedChanged ? this.now() + state.secondsPerHour * 1000 : metadata.nextTickAt;
+        const nextTickAt = state.status !== 'running' ? null : command.type === 'clock' || speedChanged ? this.now() + state.secondsPerHour * 1000 : clock.nextTickAt;
         this.writeState(tx, ref, state, metadata, nextTickAt);
         for (const record of clock.records) this.log(tx, ref, record.actor, record.command, record.realAt, record.revision);
         this.log(tx, ref, actor, command, realAt, state.revision);

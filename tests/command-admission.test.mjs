@@ -141,7 +141,7 @@ test('paused disruption round accepts ten independent installations and protects
   await send(0);
   const stale = error => error.status === 409 && /session changed/i.test(error.message);
   await assert.rejects(store.command(players[1], id, {...orders[1], key: 'shared-purchase-001',
-    command: {type: 'purchase', supplierId: 'cell-circular', qty: 240}}), stale);
+    teamVersion: undefined, command: {type: 'purchase', supplierId: 'cell-circular', qty: 240}}), stale);
   await Promise.all(players.slice(1).map((_, i) => send(i+1)));
   await send(0);
   for (const p of players) assert.equal((await store.view(p, id)).state.company.investments.length, 1);
@@ -150,4 +150,38 @@ test('paused disruption round accepts ten independent installations and protects
   await store.command(teacher, id, { key: 'change-speed-001', revision: before.revision,
     command: {type: 'configure', secondsPerHour: 10} });
   await assert.rejects(store.command(players[1], id, {...before, key: 'stale-settings-001'}), stale);
+});
+
+for (const running of [false,true]) test('ten concurrent purchases reserve once per firm with clock ' + (running?'running':'paused'), async () => {
+  let now = 100000;
+  const store = new FirestoreStore(new MemoryFirestore(), {now:()=>now});
+  const owner = {id:'owner',role:'instructor',name:'Instructor'}, id='tariff-purchases';
+  const players = Array.from({length:10},(_,i)=>({id:'student-'+i,name:'Team '+i,role:'student'}));
+  await store.create(owner,{id,companyNames:players.map(p=>p.name),courseSettings:{phases:[{id:'tariffs',mode:'class'}]}});
+  const invites=(await store.roster(owner,id)).invites;
+  for (const [i,p] of players.entries()) await store.join(p,invites[i].code);
+  const view=async p=>(await store.view(p,id)).state;
+  if(running) await store.command(owner,id,{key:'clock-run-01',revision:(await view(owner)).revision,command:{type:'clock',status:'running'}});
+  const quote=async(p,qty,key)=>{
+    const state=await view(p);
+    return {key:key+p.id,revision:state.revision,teamVersion:state.course.teamVersion,command:{type:'purchase',supplierId:'cell-circular',qty}};
+  };
+  const submit=orders=>Promise.allSettled(players.map((p,i)=>store.command(p,id,orders[i])));
+  const orders=await Promise.all(players.map(p=>quote(p,1200,'initial-')));
+  if(running) now+=(await view(owner)).secondsPerHour*1000;
+  const first=await submit(orders);
+  for(const r of first)assert.equal(r.status,'fulfilled',r.reason?.message);
+  assert.deepEqual(await submit(orders),first);
+  const check=await view(owner);
+  assert.equal(check.hour,running?1:0);
+  assert.equal(check.catalog.suppliers[0].stock,12000);
+  for(const p of players){const c=(await view(p)).company;assert.equal(c.purchases.length,1);assert.equal(c.purchases[0].cost,488100);}
+  await assert.rejects(store.command(players[0],id,{...orders[0],key:'duplicate-with-new-key'}),/session changed/i);
+  const last=await submit(await Promise.all(players.map(p=>quote(p,2400,'limited-'))));
+  assert.equal(last.filter(r=>r.status==='fulfilled').length,5);
+  for(const r of last.filter(r=>r.status==='rejected'))assert.match(r.reason.message,/only 0 units/);
+  assert.equal((await view(owner)).catalog.suppliers[0].stock,0);
+  const before=await quote(players[0],240,'reprice-');
+  await store.command(owner,id,{key:'change-terms',revision:before.revision,command:{type:'configure',secondsPerHour:10}});
+  await assert.rejects(store.command(players[0],id,before),/session changed/i);
 });
