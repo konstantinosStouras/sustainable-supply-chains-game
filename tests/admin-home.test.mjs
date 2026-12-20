@@ -62,3 +62,22 @@ test('unknown links never fall back to another membership', async () => {
  const h=setup('student','?session=missing'); h.run("api = async path => { if (path === '/enter') throw new Error('Session not found.'); return {user:{name:'Student',role},sessions:sampleSessions}; }");
  await h.run('enter()'); assert.equal(h.context.opened,0); assert.match(h.root.innerHTML,/Session not found/);
 });
+
+test('dashboard keeps secondary session actions inside More and uses one creation form', async () => {
+  const h = setup('instructor');
+  await h.run('enter()');
+  const html = h.root.innerHTML;
+  assert.match(html, /faculty-hero[^]*data-action="create"/);
+  assert.match(html, /data-action="open-session"[^]*data-action="copy-session"[^]*data-action="session-codes"[^]*<details class="session-more">[^]*data-action="session-close"[^]*data-action="session-delete"/);
+  assert.doesNotMatch(html, /id="create-session-form"/);
+});
+
+test('classroom setup suggests an unused city and keeps custom entry usable when all are taken', () => {
+  const h = setup('instructor');
+  assert.match(h.run("sessions=[{id:'Athens'}];createSessionFields()"), /value="berlin" selected/);
+  const html = h.run("sessions=sessionCities.map(id=>({id}));createSessionFields()");
+  assert.match(html, /value="custom" selected/);
+  assert.match(html, /data-custom-session>Custom session ID<input name="customSessionId" required/);
+  assert.match(html, /<details class="setup-choices">[^]*name="include-training" type="checkbox" checked/);
+  assert.match(html, /<details class="session-advanced">[^]*name="seed"/);
+});

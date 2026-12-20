@@ -83,7 +83,7 @@ test('invalid preferences and unavailable storage cannot break classroom loading
     assert.equal(refreshed.run('page'),'admin');assert.equal(refreshed.run('preview'),undefined);
     assert.equal(refreshed.run('report'),'profit');assert.equal(refreshed.run('selectedCompanies.size'),0);
   }
-  const blocked=setup(new Map(),{unavailable:true});await blocked.run('enter()');assert.match(blocked.root.innerHTML,/Set the pace of learning/);
+  const blocked=setup(new Map(),{unavailable:true});await blocked.run('enter()');assert.match(blocked.root.innerHTML,/<h1 tabindex="-1">Session control<\/h1>/);
 });
 
 for (const temporary of [false, true]) {
