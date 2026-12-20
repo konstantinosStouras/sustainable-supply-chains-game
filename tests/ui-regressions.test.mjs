@@ -765,3 +765,28 @@ test('all active products isolate catalogs, instructor and student views, and op
     assert.equal(JSON.stringify(others),before);
   }
 });
+
+test('student overview separates shipping from receipt and respects closed and hidden tools', () => {
+  const h = harness();
+  h.run(`actor.role='student'; state.company={ orders:[{remaining:9}], inventory:{panel:{qty:4}},
+    dispatched:8, received:3, demandUnits:17, emissions:12, profit:200, notices:[] };`);
+  const brief = h.run('studentBrief(()=>true)');
+  assert.match(brief,/4 units available to dispatch/);
+  assert.match(brief,/5 units in transit/);
+  assert.doesNotMatch(h.run("studentBrief(key => key !== 'orders')"),/Review orders|Order journey|in transit/);
+  const closed = h.run("state.status='completed'; studentBrief(()=>true)");
+  assert.match(closed,/3 of 17 units reached customers/);
+  assert.doesNotMatch(closed,/Review orders/);
+});
+
+test('dispatch starts with six earliest due and keeps full order history accessible', () => {
+  const h = harness();
+  h.run(`actor.role='student';state.features={offers:{allowed:true}};
+    state.company={orders:Array.from({length:9},(_,i)=>({id:'job-'+i,createdAt:i,dueAt:30-i,remaining:i,originalQty:10,received:0,price:200,customer:'Demo'}))}`);
+  const queue = h.run('ordersPanel(true)');
+  assert.equal((queue.match(/data-action="dispatch"/g)||[]).length,6);
+  assert.match(queue,/job-8[^]*job-3/);
+  assert.doesNotMatch(queue,/job-2/);
+  assert.match(h.run('showOrderHistory=true;ordersPanel(true)'),/job-0/);
+  assert.equal(h.run('state.company.orders[0].id'),'job-0');
+});
