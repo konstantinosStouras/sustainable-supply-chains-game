@@ -146,9 +146,9 @@ test('notifications skip only an already displayed revision and never suppress a
   await deferred;
 });
 
-test('a clock tick cannot replace a pressed pause button before the click', async () => {
+for (const page of ['admin', 'workspace']) test(`a clock tick cannot replace a pressed action before the click on ${page}`, async () => {
   const h = harness();
-  h.run("page='admin';root.querySelector=selector=>selector==='.clock-toggle:active' ? {} : null");
+  h.run(`page='${page}';root.querySelector=selector=>selector==='[data-action]:active' ? {} : null`);
   const pending=h.run('load(false)');
   h.reply(0,2);
   await pending;

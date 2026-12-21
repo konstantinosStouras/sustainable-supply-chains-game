@@ -985,3 +985,24 @@ test('sending clears only the submitted draft and keeps the recipient', async ()
   await h.handlers.submit({target:h.form,preventDefault(){}});
   assert.equal(h.run('heldMessage.draft'),'Next message');
 });
+
+test('interrupted profile fetch after sign-in offers a retry without another login', async () => {
+  const { run } = harness('classroom.example');
+  run(`
+    health = {auth:'firebase'};
+    firebaseClient = {user:{emailVerified:true}, token:async ()=>'test-token'};
+    let attempts = 0;
+    api = async path => {
+      if (path === '/health') return health;
+      if (path !== '/me') throw Error('Unexpected request');
+      if (++attempts === 1) throw Error('Connection lost');
+      return { user:{role:'student',name:'Test'}, sessions:[] };
+    };
+    renderLobby = () => { root.innerHTML = 'Ready'; };
+  `);
+  await assert.rejects(run('enterFirebase()'), /Connection lost/);
+  assert.match(run('root.innerHTML'), /data-action="retry-start"/);
+  await run('startWorkspace()');
+  assert.equal(run('root.innerHTML'), 'Ready');
+  assert.equal(run('attempts'), 2);
+});
