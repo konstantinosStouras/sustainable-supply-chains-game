@@ -131,6 +131,8 @@ test('409 refresh preserves the connected draft and exposes an accessible error'
 
 test('unknown response keeps the draft and retry reuses the original request key', async () => {
   const h = harness(), keys = [];
+  let recovery;
+  h.form.error.insertAdjacentHTML = (position, html) => { recovery = {position, html}; };
   let fail = true;
   h.context.apiImplementation = async (path, body) => {
     if (path.endsWith('/command')) {
@@ -145,6 +147,8 @@ test('unknown response keeps the draft and retry reuses the original request key
   assert.equal(h.context.renderCount, 0);
   assert.equal(h.form.isConnected, true);
   assert.match(h.form.error.textContent, /Connection interrupted/);
+  assert.equal(recovery.position, 'beforebegin');
+  assert.match(recovery.html, /type="button".*data-action="retry-decision"/);
   fail = false;
   await h.handlers.submit({ target: h.form, preventDefault() {} });
   assert.equal(keys.length, 2);

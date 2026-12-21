@@ -13,7 +13,7 @@ const source = readFileSync(new URL('../app.mjs', import.meta.url), 'utf8').repl
 const storage = () => { const values = new Map(); return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), removeItem: key => values.delete(key) }; };
 function client({ state, actor, saved = storage(), backend = 'https://classroom.invalid' }) {
   const pendingNotice = { isConnected: false, remove() { this.isConnected = false; } };
-  const root = { querySelector: () => ({ insertAdjacentHTML: (_, html) => { if (html.includes('id="pending-decision"')) pendingNotice.isConnected = true; } }) }, dialog = { open: false }, notices = {}, handlers = {};
+  const root = { querySelector: () => ({ insertAdjacentHTML: (_, html) => { if (html.includes('id="pending-decision"')) pendingNotice.isConnected = true; } }) }, dialog = { open: false, addEventListener(event, handler) { this[event] = handler; } }, notices = {}, handlers = {};
   const document = { activeElement: { closest: () => null }, addEventListener: (event, handler) => { handlers[event] = handler; },
     querySelector: key => ({ '#app': root, '#dialog': dialog, '#toast': notices, '#pending-decision': pendingNotice.isConnected ? pendingNotice : null })[key] || null };
   const context = vm.createContext({ operationalReports, buildOperationalReport, businessUpdates, createMessageSounds, ...engine, document, sessionStorage: saved, localStorage: storage(), URL, AbortSignal,
@@ -172,4 +172,51 @@ test('stale pending retry clears its rendered notice when reload already fetched
     assert.equal(reloaded.document.activeElement, focused); assert.equal(draft.value, 'Still editing'); assert.equal(reloaded.dialog.open, editing);
     assert.equal((await f.view(f.student)).state.company.deposits.length, 0);
   }
+});
+
+test('confirming a message after response loss clears only the matching draft and saves once', async () => {
+  for (const edit of ['unchanged','text','recipient','while waiting']) {
+    const f = await classroom(), a = client(await f.view(f.student));
+    const message = { type:'message', channel:'teacher:company-1', text:'Check our route' };
+    a.run("heldMessage={key:conversationKey(),draft:'Check our route',recipient:'teacher:company-1'}");
+    a.connect(async (path, request) => {
+      await f.store.command(f.student, f.state.id, request);
+      throw new Error('Lost confirmation');
+    });
+    await assert.rejects(a.run(`command(${JSON.stringify(message)})`),/Lost confirmation/);
+    if (edit === 'recipient') a.run("heldMessage={...heldMessage,recipient:'team:company-1'}");
+    if (edit === 'text') a.run("heldMessage={...heldMessage,draft:'A new question'}");
+    a.connect(async (path,request) => {
+      if (edit === 'while waiting') a.run("heldMessage={...heldMessage,draft:'A new question'}");
+      return f.api(f.student)(path,request);
+    });
+    await a.run("action('retry-decision','')");
+    assert.equal(a.run('heldMessage.draft'),edit==='unchanged'?'':edit==='recipient'?message.text:'A new question');
+    assert.equal(pendingKeys(a.saved).length,0);
+    assert.equal((await f.view(f.student)).state.messages.filter(m=>m.text===message.text).length,1);
+  }
+});
+
+test('native dismissal after a lost response reveals the retry without submitting again', async () => {
+  const f = await classroom(), a = client(await f.view(f.student));
+  const attempts = [];
+  a.connect(async (path, request) => {
+    attempts.push(request.key);
+    await f.store.command(f.student, f.state.id, request);
+    throw new Error('Dropped receipt');
+  });
+  a.dialog.open = true;
+  await assert.rejects(a.run(`command(${JSON.stringify(deposit)})`),/Dropped receipt/);
+  a.dialog.open = false;
+  a.dialog.close();
+  assert.equal(a.pendingNotice.isConnected,true);
+  assert.equal(attempts.length,1);
+  a.connect((path,request) => {
+    if (request) attempts.push(request.key);
+    return f.api(f.student)(path,request);
+  });
+  await a.run("action('retry-decision','')");
+  assert.deepEqual(attempts,[attempts[0],attempts[0]]);
+  assert.equal(a.pendingNotice.isConnected,false);
+  assert.equal((await f.view(f.student)).state.company.deposits.length,1);
 });
