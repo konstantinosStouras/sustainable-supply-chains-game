@@ -952,3 +952,32 @@ test('independent team monitoring shows individual elapsed hours without a share
   assert.doesNotMatch(h.run('teachingHeader()'),/finish-team-block|0 \/ 24 hours/);
   assert.match(h.run('debriefPage()'),/Start with a prediction/);
 });
+
+test('private drafts survive rendering only in their original session and conversation', () => {
+  const h = harness();
+  h.run(`actor={id:'i',role:'instructor'};state.status='paused';state.features={messaging:{allowed:true}};
+    state.companies=[{id:'c1',name:'One'}];state.messages=[];channel='all';
+    globalThis.compose=()=>rememberMessage({id:'message-form',elements:{text:{value:'Private </textarea><img>'},recipient:{value:'teacher:c1'}}});`);
+  for (const change of ["sessionId+='2'", "actor.id+='2'", "state.features.messaging.allowed=false", "state.companies=[]"]) {
+    h.run("state.features.messaging.allowed=true;compose()");
+    const html = h.run('messagesPage()');
+    assert.match(html,/value="teacher:c1" selected/);
+    assert.match(html,/Private &lt;\/textarea&gt;&lt;img&gt;/);
+    assert.doesNotMatch(html,/Send announcement/);
+    assert.doesNotMatch(h.run(change+';messagesPage()'),/Private/);
+    assert.equal(h.run('heldMessage'),undefined);
+  }
+  assert.match(h.run('messagesPage()'),/Send announcement/);
+});
+
+test('sending clears only the submitted draft and keeps the recipient', async () => {
+  const h = harness();
+  h.form.values.push(['recipient','teacher:c1']);
+  h.run("heldMessage={key:conversationKey(),draft:'Preserve this draft',recipient:'teacher:c1'};command=async()=>true");
+  await h.handlers.submit({target:h.form,preventDefault(){}});
+  assert.equal(h.run('heldMessage.draft'),'');
+  assert.equal(h.run('heldMessage.recipient'),'teacher:c1');
+  h.run("command=async()=>{heldMessage={...heldMessage,draft:'Next message'}}");
+  await h.handlers.submit({target:h.form,preventDefault(){}});
+  assert.equal(h.run('heldMessage.draft'),'Next message');
+});
