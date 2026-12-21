@@ -903,3 +903,52 @@ test('guide respects hidden shortcuts, and archived chat has no composer', async
   assert.match(first,/20 × Earbud battery/);
   assert.doesNotMatch(h.run("state.status='archived';messagesPage()"), /id="message-form"/);
 });
+
+test('monitor counts distinct contributors and accepted decisions without counting messages or bots', () => {
+  const h = harness();
+  h.run(`state.companies = [{id:'a',name:'A'}, {id:'b',name:'B'}, {id:'benchmark',name:'Bot'}];
+    state.audit = ['deposit','message','offer','teamStep'].map(type => ({actorId:'s',role:'student',companyId:'a',command:{type}}));
+    state.audit.push({actorId:'t',role:'instructor',companyId:'b',command:{type:'offer'}})`);
+  assert.equal(h.run('classActivity().length'), 2);
+  assert.equal(h.run('classActivity()[0].people.size'), 1);
+  assert.equal(h.run('classActivity()[0].count'), 2);
+  assert.equal(h.run('classActivity()[1].count'), 0);
+});
+
+test('instructor trends use the selected range and convert cents once', () => {
+  const h = harness();
+  h.run(`state.companies = ['a','b','c'].map((id,i)=>({id,name:id,profit:[-150,10050,900000][i]}));
+    state.snapshots = [{hour:24,companies:state.companies}]; selectedCompanies=new Set(['a','b']);report='profit'`);
+  assert.match(h.run('trendLesson(state.snapshots,"EUR")'), /-€1\.50 to €100\.50/);
+});
+
+test('debrief compares only completed student results and exports the selected phase including partial rows', () => {
+  const h = harness();
+  h.run(`state.course = {plan:[{id:'training'},{id:'main'}],results:
+    ['company-1','company-2','company-3','opponent-company-1','benchmark'].map((companyId,i) => ({
+      companyId,name:companyId,phase:'main',profit:[1200,200,9000,8000,7000][i],hour:24,received:10,emissions:8,partial:i===2
+    }))}; csv = (name,rows)=>globalThis.out=rows;`);
+  const html = h.run('debriefPage()');
+  assert.match(html,/€10\.00 separates/);
+  assert.match(html,/company-3 \(partial\)/);
+  assert.doesNotMatch(html,/opponent-|benchmark/);
+  h.run('exportDiscussion()');
+  assert.equal(h.context.out.length,4);
+  assert.equal(h.context.out[1][4],12);
+  assert.equal(h.context.out[3][3],'Partial');
+  h.run("actor.role='student'; out=null; exportDiscussion()");
+  assert.equal(h.context.out,null);
+  assert.equal(h.run('debriefPage()+studentActivityTable()+instructorOverview()'),'');
+});
+
+test('independent team monitoring shows individual elapsed hours without a shared zero-hour counter', async () => {
+  const h = harness();
+  const {publicView} = await import('../src/engine.mjs');
+  const session = createSession({days:1,companyNames:['A','B'],courseSettings:{trainingHours:24}});
+  applyCommand(session,{id:'s',name:'Student',role:'student',companyId:'company-1'},{type:'teamStep',hours:8});
+  h.context.current = publicView(session,{id:'t',role:'instructor'});
+  h.run("state=current;page='overview'");
+  assert.match(h.run('instructorOverview()'),/Training · 8 \/ 24 h/);
+  assert.doesNotMatch(h.run('teachingHeader()'),/finish-team-block|0 \/ 24 hours/);
+  assert.match(h.run('debriefPage()'),/Start with a prediction/);
+});
