@@ -826,3 +826,38 @@ test('unsaved shifts survive repaint and expire when the active schedule changes
   assert.doesNotMatch(h.run('state.company.shifts[2] = true; productionPage()'), /Unsaved/);
   assert.equal(h.run('shiftDraft'), undefined);
 });
+
+test('all operational reports render with guidance and preserve an empty service denominator', async () => {
+  const h = await studentDecisions();
+  for (const id of Object.keys(operationalReports)) {
+    const html = h.run("operationalReportPanel('" + id + "')");
+    assert.match(html, /How to read this report/, id);
+    assert.match(html, /data-action="operational-csv"/, id);
+    assert.doesNotMatch(html, /NaN|Infinity/, id);
+  }
+  assert.match(h.run("operationalReportPanel('servicePerformance')"), /No orders due/);
+});
+
+test('trend summary follows the selected company and distinguishes percentage points from percent', async () => {
+  const h = await studentDecisions();
+  h.run(`state.snapshots = [24,48].map(hour => ({hour, companies:state.companies.map((c,i) =>
+    ({id:c.id,name:c.name,marketShare:hour/2+i,revenue:hour*hour*100}))}));
+    selectedCompanies = new Set([state.companies[1].id]); report='marketShare'`);
+  const summary = h.run('trendLesson(state.snapshots, "%")');
+  assert.ok(summary.includes(h.context.current.companies[1].name));
+  assert.match(summary, /Up 12 percentage points/);
+  assert.match(h.run("report='dailySales'; trendLesson(state.snapshots, 'EUR')"), /Up €1,152.00/);
+  assert.match(h.run("trendLesson(state.snapshots.slice(1), 'EUR')"), /First close in view/);
+  assert.equal(h.run('trendLesson([], "EUR")'), '');
+});
+
+test('final reflection separates shipments in transit and uses daily changes for the busiest day', async () => {
+  const h = await studentDecisions();
+  h.run(`state.status='completed'; Object.assign(company(),{dispatched:13,received:10,demandUnits:15,orders:[{remaining:2}]});
+    state.snapshots = [8,10].map((received,i) => ({hour:(i+1)*24,companies:[{id:company().id,received}]}))`);
+  const html = h.run('studentBrief(()=>true)');
+  assert.match(html, /Customers received 8 units/);
+  assert.match(html, />3<\/strong>In transit/);
+  assert.match(html, />2<\/strong>Awaiting dispatch/);
+  assert.doesNotMatch(h.run("studentBrief(key => key !== 'orders')"), /finish-track|in transit|Customers received|dispatching one shift/);
+});
