@@ -112,3 +112,40 @@ test('live completion retires an open decision draft and renders the final repor
  assert.equal(h.run('state.status'),'completed');assert.equal(h.dialog.open,false);assert.equal(h.ctx.renders,1);
  assert.equal(h.run("permitted('offers')"),false);
 });
+
+test('a rival purchase can exhaust shared stock without a team revision conflict', async () => {
+  const h = harness();
+  h.run("openPurchase('frame-circular')");
+  const fresh = structuredClone(h.state);
+  fresh.revision++;
+  fresh.catalog.suppliers[0].stock = 1;
+  let attempts = 0;
+  h.ctx.apiImplementation = async path => {
+    if (path.endsWith('/command')) {
+      attempts++;
+      throw Object.assign(new Error('Insufficient stock'), { status:400 });
+    }
+    return {state:fresh,actor:{id:'synthetic-student',role:'student',companyId:'company-1'}};
+  };
+  h.run('api=apiImplementation');
+  await assert.rejects(h.run("command({type:'purchase',supplierId:'frame-circular',qty:30})"),{status:400});
+  const qty=h.fields['[name=qty]'];
+  assert.equal(qty.value,'30');
+  assert.equal(qty.max,'1');
+  assert.match(qty.validationMessage,/another supplier/);
+  assert.match(h.fields['#purchase-quote'].textContent,/below the minimum/);
+  assert.equal(attempts,1);
+  fresh.catalog.suppliers[0].stock=45;
+  h.form.refreshContext();
+  assert.equal(qty.max,'45');
+  assert.equal(qty.validationMessage,'');
+});
+
+test('midnight closes the last simulated day without adding a day to the result', () => {
+  const h=harness();
+  assert.equal(h.run("state.hour=288;state.status='completed';simulationDay()"),12);
+  assert.equal(h.run("state.status='archived';simulationDay()"),12);
+  assert.equal(h.run("state.hour=0;simulationDay()"),1);
+  assert.equal(h.run("state.hour=24;state.status='running';simulationDay()"),2);
+  assert.equal(h.run("state.hour=25;state.status='completed';simulationDay()"),2);
+});

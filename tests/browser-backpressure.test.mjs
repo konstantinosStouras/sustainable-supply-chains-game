@@ -128,3 +128,35 @@ test('120 clients and their unchanged reconnects use independent long-poll URLs 
   assert.equal(urls.length,240); assert.equal(new Set(urls).size,240); assert.equal(waits.size,240);
   assert.equal(changed,0); assert.equal(closed,120);
 });
+
+test('notifications skip only an already displayed revision and never suppress a deferred refresh', async () => {
+  const h = harness();
+  h.run('online=true');
+  await h.run('refreshFromNotification(1)');
+  assert.equal(h.requests.length,0);
+  const next = h.run('refreshFromNotification(2)');
+  await flush();
+  assert.equal(h.requests.length,1);
+  h.reply(0,2);
+  await next;
+  const deferred = h.run('refreshDeferred=true;refreshFromNotification(2)');
+  await flush();
+  assert.equal(h.requests.length,2);
+  h.reply(1,2);
+  await deferred;
+});
+
+test('a clock tick cannot replace a pressed pause button before the click', async () => {
+  const h = harness();
+  h.run("page='admin';root.querySelector=selector=>selector==='.clock-toggle:active' ? {} : null");
+  const pending=h.run('load(false)');
+  h.reply(0,2);
+  await pending;
+  assert.equal(h.run('state.revision'),1);
+  assert.equal(h.run('refreshDeferred'),true);
+  h.run('root.querySelector=()=>null');
+  const released=h.run('load(false)');
+  h.reply(1,2);
+  await released;
+  assert.equal(h.run('state.revision'),2);
+});
