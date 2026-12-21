@@ -9,12 +9,12 @@ import { MemoryFirestore } from './helpers/memory-firestore.mjs';
 class ObservedFirestore extends MemoryFirestore {
   transactions = [];
   runTransaction(fn, options) {
-    const record = { readOnly: options?.readOnly === true, reads: [], writes: 0 };
+    const record = { readOnly: options?.readOnly === true, reads: [], batches: [], writes: 0 };
     this.transactions.push(record);
     return super.runTransaction(tx => fn({
       ...tx,
       get: ref => { record.reads.push(ref.path); return tx.get(ref); },
-      getAll: (...refs) => { record.reads.push(...refs.map(ref => ref.path)); return tx.getAll(...refs); },
+      getAll: (...refs) => { record.batches.push(refs.length); record.reads.push(...refs.map(ref => ref.path)); return tx.getAll(...refs); },
       ...Object.fromEntries(['set', 'update', 'create', 'delete'].map(method => [method, (...args) => {
         assert.equal(record.readOnly, false, 'read-only transactions cannot stage writes');
         record.writes++; return tx[method](...args);
@@ -150,4 +150,21 @@ test('profile field order does not write unchanged data; real role/name changes 
   assert.equal(writes, 2);
   await assert.rejects(f.store.firebaseUser({ ...claims, email_verified: false }), { status: 403 });
   assert.equal(writes, 2);
+});
+
+test('command checks batch membership and session before reading the receipt', async () => {
+  const f = await fixture();
+  f.db.transactions.length = 0;
+  const purchase = {key:'batch-command',revision:0,command:{type:'purchase',supplierId:'frame-express',qty:1}};
+  const result = await f.store.command(f.student,f.id,purchase);
+  assert.deepEqual(f.db.transactions.map(t=>t.readOnly),[true,false]);
+  for (const tx of f.db.transactions) {
+    assert.equal(tx.batches[0],2);
+    assert.equal(tx.reads.filter(path=>path===f.store.sessionRef(f.id).path).length,1);
+    assert.ok(tx.reads.includes(f.store.memberRef(f.id,f.student.id).path));
+  }
+  f.db.transactions.length = 0;
+  assert.deepEqual(await f.store.command(f.student,f.id,purchase),result);
+  assert.equal(f.db.transactions.length,1);
+  assert.deepEqual(f.db.transactions[0].batches,[2]);
 });

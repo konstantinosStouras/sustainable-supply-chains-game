@@ -8,9 +8,10 @@ import { gunzipSync } from 'node:zlib';
 import { digest, decodeState } from '../server/cloud-state.mjs';
 import { assertInvariants } from '../src/engine.mjs';
 
-export async function runLiveLoad({ admin, db, apiKey, base, output, manifest, scenario, sessionOptions = {}, studentCount = 120 }) {
+export async function runLiveLoad({ admin, db, apiKey, base, output, manifest, scenario, sessionOptions = {}, studentCount = 120, rounds }) {
   assert.match(base, /^https:\/\/[a-z0-9.-]+\/api$/);
-  assert.ok(studentCount === 120 || (studentCount === 200 && scenario), 'The extended cohort requires a product scenario.');
+  assert.ok(studentCount === 120 || ([100,200].includes(studentCount) && scenario), 'A custom cohort requires a scenario.');
+  if (rounds) assert.ok(scenario && rounds.length > 0 && rounds.length <= 3);
   const run = `load-${Date.now()}-${randomBytes(4).toString('hex')}`;
   const identities = [], sessions = [], samples = [], checks = {};
   // Bounded sockets represent 120 students, each with a watch and an API call.
@@ -99,20 +100,28 @@ export async function runLiveLoad({ admin, db, apiKey, base, output, manifest, s
     console.log(`Creating ${studentCount + 1} synthetic verified Firebase identities.`);
     const teacher = await identity(0);
     const students = await limit(Array.from({length:studentCount},(_,i)=>i+1),5,identity);
-    // Manifest the chosen ID before the POST: a lost create response must not
-    // leave an untracked classroom behind after a successful server commit.
-    sessions.push(run); await saveManifest();
-    const session = requireOk(await call('create','/sessions',teacher,{name:`Disposable live test ${run}`,companyNames:Array.from({length:12},(_,i)=>`Synthetic team ${i+1}`),days:14,...sessionOptions,id:run}));
-    assert.equal(session.id,run);const endpoint=`/sessions/${session.id}`;
-    const roster = requireOk(await call('roster',endpoint+'/roster',teacher));
-    const joins = await limit(students,12,(student,i)=>call('join','/join',student,{code:roster.invites.find(x=>x.companyId===`company-${i%12+1}`).code}));
-    joins.forEach(requireOk); summary('join');
-    const members=requireOk(await call('roster',endpoint+'/roster',teacher)).members;
-    assert.equal(members.length,studentCount+1);for(let i=1;i<=12;i++)assert.equal(members.filter(m=>m.companyId===`company-${i}`).length,Math.floor((studentCount+12-i)/12));
-    checks.membership=true;
-    if(scenario) await scenario({run,students,teacher,endpoint,call,requireOk,checks,db,summary,session,samples,refreshIdentity,
-      abortCall:(phase,path,who,body,options={})=>call(phase,path,who,body,options.timeoutMs??15000,{fault:'abort-after-send',abortAfterMs:options.abortAfterMs??50})});
-    else {
+    for (const [index, round] of (rounds || [{sessionOptions}]).entries()) {
+      const sessionKey = rounds ? run+'-'+index : run;
+      const teamCount = round.sessionOptions.companyNames?.length ?? 12;
+      // Manifest the chosen ID before the POST: a lost create response must not
+      // leave an untracked classroom behind after a successful server commit.
+      sessions.push(sessionKey); await saveManifest();
+      const session = requireOk(await call('create','/sessions',teacher,{name:`Disposable live test ${run}`,companyNames:Array.from({length:12},(_,i)=>`Synthetic team ${i+1}`),days:14,...round.sessionOptions,id:sessionKey}));
+      assert.equal(session.id,sessionKey);const endpoint=`/sessions/${session.id}`;
+      const roster = requireOk(await call('roster',endpoint+'/roster',teacher));
+      const joins = await limit(students,12,(student,i)=>call('join','/join',student,{code:roster.invites.find(x=>x.companyId===`company-${i%teamCount+1}`).code}));
+      joins.forEach(requireOk); summary('join');
+      const members=requireOk(await call('roster',endpoint+'/roster',teacher)).members;
+      assert.equal(members.length,studentCount+1);for(let i=1;i<=teamCount;i++)assert.equal(members.filter(m=>m.companyId===`company-${i}`).length,Math.floor((studentCount+teamCount-i)/teamCount));
+      checks.membership=true;
+      if(scenario) {
+        await scenario({condition:round.condition,run:sessionKey,students,teacher,endpoint,call,requireOk,checks,db,summary,session,samples,refreshIdentity,
+        abortCall:(phase,path,who,body,options={})=>call(phase,path,who,body,options.timeoutMs??15000,{fault:'abort-after-send',abortAfterMs:options.abortAfterMs??50})});
+        continue;
+      }
+    }
+    if (!scenario) {
+    const endpoint = `/sessions/${run}`;
     for (const n of [12,60,120]) {
       const phase=`read-${n}`; await Promise.all(students.slice(0,n).map(s=>call(phase,endpoint,s))); summary(phase);
     }
@@ -131,7 +140,7 @@ export async function runLiveLoad({ admin, db, apiKey, base, output, manifest, s
     const duplicates=await Promise.all(students.map((s,i)=>call('duplicate-burst',endpoint+'/command',s,requests[i])));summary('duplicate-burst');
     checks.duplicateResponses=duplicates.every(r=>r.status===200);
     const confirmed=requireOk(await call('review',endpoint,teacher));assert.equal(confirmed.state.revision,120);
-    const receipts=await db.collection('studioRequests').where('sessionId','==',session.id).get();assert.equal(receipts.size,120);checks.exactlyOnce=true;
+    const receipts=await db.collection('studioRequests').where('sessionId','==',run).get();assert.equal(receipts.size,120);checks.exactlyOnce=true;
     // Model 120 connected tabs: notification request plus a full read every three seconds.
     console.log('Holding 120 update subscriptions with three overlapping polling rounds.');
     const watches=students.map((s,i)=>call('watch-idle',endpoint+`/updates?revision=120&wait=${run}-idle-${i}`,s,undefined,45000));
@@ -162,7 +171,7 @@ export async function runLiveLoad({ admin, db, apiKey, base, output, manifest, s
     checks.notificationWaveMs=Math.round(performance.now()-notificationStart);summary('watch-change');
     const matureViews=await Promise.all(students.map(s=>call('market-read-120',endpoint,s)));summary('market-read-120');
     checks.privateCompanyViews=matureViews.every((r,i)=>r.status===200&&r.value.state.company.id===`company-${i%12+1}`);
-    const ref=db.collection('studioSessions').doc(session.id),metadata=(await ref.get()).data();
+    const ref=db.collection('studioSessions').doc(run),metadata=(await ref.get()).data();
     const chunks=await db.getAll(...Array.from({length:metadata.chunkCount},(_,i)=>ref.collection('stateChunks').doc(String(i))));
     const persisted=decodeState(chunks.map(d=>Buffer.from(d.data().data)),metadata);assertInvariants(persisted);
     checks.persistedInvariants=true;checks.marketOrders=persisted.companies.reduce((n,c)=>n+c.orders.length,0);

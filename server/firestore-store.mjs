@@ -60,11 +60,11 @@ export class FirestoreStore {
     if (!previous || Object.entries(user).some(([key, value]) => previous[key] !== value)) await ref.set(user);
     return user;
   }
-  async actor(tx, user, id) {
+  async actor(tx, user, id, snapshot) {
     if (user.role === 'instructor') return { ...user, companyId: null };
-    const member = await tx.get(this.memberRef(id, user.id));
+    const member = snapshot?.member ?? await tx.get(this.memberRef(id, user.id));
     if (!member.exists) fail('You are not a member of this session.', 403);
-    const session = await tx.get(this.sessionRef(id));
+    const session = snapshot?.session ?? await tx.get(this.sessionRef(id));
     if (!session.exists || session.data().status === 'deleted') fail('Session not found.', 404);
     requireReadable(session.data());
     return { ...user, companyId: member.data().companyId };
@@ -301,14 +301,23 @@ export class FirestoreStore {
     if (command?.type === 'assignment') fail('Use the instructor assignment endpoint to change membership.', 403);
     if (typeof key !== 'string' || key.length < 8 || key.length > 100) fail('A unique request key is required.');
     const requestRef = this.requests.doc(digest(JSON.stringify([user.id, key]))), payload = digest(JSON.stringify({ id, command }));
+    // Batch membership and session metadata, then read the receipt only
+    // after authorization. Repeat both checks in the write transaction.
+    const ref = this.sessionRef(id);
+    const commandSnapshot = async tx => {
+      const [doc, member] = user.role === 'instructor'
+        ? [await tx.get(ref)]
+        : await tx.getAll(ref, this.memberRef(id, user.id));
+      const actor = await this.actor(tx, user, id, { member, session:doc });
+      return { actor, doc, receipt:await tx.get(requestRef) };
+    };
     const isPlainPause = (actor, metadata) => actor.role === 'instructor' && command?.type === 'clock' && command.status === 'paused'
       && !Array.isArray(command) && Object.keys(command).length === 2 && Object.hasOwn(command, 'type') && Object.hasOwn(command, 'status')
       && Number.isSafeInteger(revision) && revision >= 0 && revision <= metadata.revision;
     const run = async () => {
       const execute = () => this.db.runTransaction(async tx => {
-        const actor = await this.actor(tx, user, id), previous = await tx.get(requestRef);
+        const { actor, doc, receipt:previous } = await commandSnapshot(tx);
         if (previous.exists) { if (previous.data().payload !== payload) fail('Request key already used for a different decision.', 409); return { response: previous.data().response }; }
-        const ref = this.sessionRef(id), doc = await tx.get(ref);
         if (!doc.exists || doc.data().status === 'deleted') fail('Session not found.', 404);
         const metadata = doc.data();
         const plainPause = isPlainPause(actor, metadata);
@@ -380,12 +389,11 @@ export class FirestoreStore {
       const active = this.commandWrites.get(id);
       if (active) { await active.catch(() => {}); continue; }
       const previous = await this.db.runTransaction(async tx => {
-        const actor = await this.actor(tx, user, id), receipt = await tx.get(requestRef);
+        const { actor, doc, receipt } = await commandSnapshot(tx);
         if (receipt.exists) {
           if (receipt.data().payload !== payload) fail('Request key already used for a different decision.', 409);
           return { response: receipt.data().response };
         }
-        const doc = await tx.get(this.sessionRef(id));
         if (!doc.exists || doc.data().status === 'deleted') fail('Session not found.', 404);
         const metadata = doc.data();
         if (metadata.status !== 'running' && revision !== metadata.revision && !isPlainPause(actor, metadata) && !sameTeamDecision(actor,request,metadata.teamVersions)) fail('The session changed. Refreshed state is available; review and submit again.', 409);

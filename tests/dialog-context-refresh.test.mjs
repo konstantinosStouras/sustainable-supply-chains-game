@@ -82,11 +82,15 @@ test('depleted stock and unavailable routes preserve draft values and prevent in
 test('purchase context refresh uses current supplier terms, stock and time while preserving entered quantity',async()=>{
  const h=harness();h.fields['[name=qty]'].value='100';h.run("openPurchase('frame-circular')");
  const fresh=structuredClone(h.state);fresh.revision=2;fresh.hour=48;
+ fresh.company.purchases.push({id:'other',item:'cell',qty:200},{id:'rival-source',item:'frame',qty:35,supplier:'Express'});
  Object.assign(fresh.catalog.suppliers[0],{price:2000,fee:6000,stock:50,min:5,lot:5,lead:24});
  h.ctx.apiImplementation=async path=>{if(path.endsWith('/command'))throw Object.assign(new Error('Stale purchase'),{status:409});return{state:fresh,actor:{id:'synthetic-student',role:'student',companyId:'company-1'}};};h.run('api=apiImplementation;');
  await assert.rejects(h.run("command({type:'purchase',supplierId:'frame-circular',qty:100})"),{status:409});
  assert.equal(h.fields['[name=qty]'].value,'100');assert.equal(h.fields['[name=qty]'].max,'50');assert.equal(h.fields['[name=qty]'].min,'5');assert.equal(h.fields['[name=qty]'].step,'5');
  assert.match(h.fields['#purchase-context'].textContent,/20\.00 per unit/);assert.match(h.fields['#purchase-context'].textContent,/Supplier stock available: 50/);
+ assert.match(h.fields['#purchase-context'].textContent,/firm ordered 35 more units/);
+ h.form.refreshContext();
+ assert.equal(h.fields['#purchase-context'].textContent.match(/firm ordered/g).length,1);
  assert.match(h.fields['#purchase-quote'].textContent,/2,060\.00/);
  fresh.catalog.suppliers[0].enabled=false;h.form.refreshContext();assert.match(h.fields['[name=qty]'].validationMessage,/unavailable/);
 });

@@ -52,7 +52,7 @@ test('closed-session commands are rejected before receipts or economic state are
     memberRef:()=> 'member',sessionRef:()=> 'metadata',requests:{doc:()=> 'receipt'},
     actor:FirestoreStore.prototype.actor,
     readState(){stateRead=true;throw new Error('Must not read economic state');},
-    db:{runTransaction:fn=>fn({get:async ref=> {
+    db:{runTransaction:fn=>fn({getAll(...refs){return Promise.all(refs.map(ref=>this.get(ref)));},get:async ref=> {
       assert.notEqual(ref,'receipt');
       return {exists:true,data:()=>ref==='member'?{companyId:'protocol'}:{status:'completed',studentAccess:false}};
     }})}
