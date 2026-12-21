@@ -861,3 +861,45 @@ test('final reflection separates shipments in transit and uses daily changes for
   assert.match(html, />2<\/strong>Awaiting dispatch/);
   assert.doesNotMatch(h.run("studentBrief(key => key !== 'orders')"), /finish-track|in transit|Customers received|dispatching one shift/);
 });
+
+test('reachable orders use enabled routes and include both edges of the arrival window', async () => {
+  const h = await studentDecisions();
+  h.run('state.hour = 24; state.catalog.routes = [{enabled:true,hours:6},{enabled:false,hours:2}]');
+  for (const [dueAt, expected] of [[26,false],[29,false],[30,true],[54,true],[55,false]]) {
+    assert.equal(h.run('canArriveNow({dueAt:' + dueAt + '}, state.catalog.routes)'), expected);
+  }
+  assert.equal(h.run('canArriveNow({dueAt:30}, [])'), false);
+});
+
+test('route preview charges once per shipment, rejects invalid quantities and never changes stock', async () => {
+  const h = await studentDecisions();
+  const before = JSON.stringify(h.context.current.company);
+  assert.match(h.run('routeCosts(20)'), /€86\.00/);
+  assert.match(h.run('routeCosts(20)'), /28 kg CO₂e/);
+  assert.match(h.run('routeCosts(0.5)'), /whole number/);
+  assert.match(h.run('state.catalog.routes=[]; routeCosts(10)'), /No transport routes/);
+  assert.equal(JSON.stringify(h.context.current.company), before);
+});
+
+test('tracking separates received, paid and moving shipments and follows the accounting setting', async () => {
+  const h = await studentDecisions();
+  h.run(`state.accounting={revenueAt:'dispatch'}; state.company.shipments = ['moving','unpaid','paid'].map((id,i)=>({
+    id:'test-'+id,orderId:'demo',route:'Rail',qty:i+1,dispatchedAt:0,expectedAt:24,
+    receivedAt:i ? 24 : null,paidAt:i===2 ? 48 : null
+  }))`);
+  for (const mode of ['moving','unpaid','paid']) {
+    const html = h.run("shipmentFilter='" + mode + "'; shipmentsPanel(true)");
+    assert.match(html, /Sales are recorded at dispatch/);
+    assert.deepEqual([...new Set(html.match(/test-(?:moving|unpaid|paid)/g))], ['test-' + mode]);
+    assert.match(html,/1 unit in transit/);
+  }
+  assert.match(h.run("state.accounting.revenueAt='receipt'; shipmentsPanel(true)"), /when the customer receives/);
+});
+
+test('guide respects hidden shortcuts, and archived chat has no composer', async () => {
+  const h = await studentDecisions();
+  const first = h.run("state.features.production.visible=false; helpPage().split('Look up a rule')[0]");
+  assert.doesNotMatch(first,/Plan production/);
+  assert.match(first,/20 × Earbud battery/);
+  assert.doesNotMatch(h.run("state.status='archived';messagesPage()"), /id="message-form"/);
+});
